@@ -1,0 +1,9 @@
+streamlit
+chromadb
+requests
+PyPDF2
+python-dotenv
+langchain-ollama
+langchain
+langchain-community
+langchain-core
