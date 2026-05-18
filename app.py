@@ -63,9 +63,13 @@ def main():
                     out.write(f.getbuffer())
                 with st.spinner(f"Ingesting {f.name}..."):
                     logger.info("Ingest start", extra={"path": path})
-                    ingest_pdf(path, CHROMA_DIR, COLLECTION_NAME, st.session_state.emb.embed_documents)
-                    logger.info("Ingest done", extra={"path": path})
-                    st.session_state.ingested_files.add(f.name)
+                    try:
+                        ingest_pdf(path, CHROMA_DIR, COLLECTION_NAME, st.session_state.emb.embed_documents)
+                        logger.info("Ingest done", extra={"path": path})
+                        st.session_state.ingested_files.add(f.name)
+                    except Exception as e:
+                        logger.error(f"Failed to ingest {f.name}: {e}")
+                        st.error(f"Failed to ingest {f.name}: {str(e)}")
             st.success("Ingested uploaded PDFs.")
 
         if st.button("Clear Storage"):
@@ -91,25 +95,46 @@ def main():
             logger.info("Embedding query")
             q_emb = st.session_state.emb.embed_query(query)
 
-            results = collection.query(query_embeddings=[q_emb], n_results=5, include=["documents", "metadatas"])
+            results = collection.query(query_embeddings=[q_emb], n_results=5, include=["documents", "metadatas"]) 
             docs = []
+            metadatas = []
             if results and len(results.get('documents', [])):
-                # results['documents'] is list of lists per query
+                # results fields are lists per query
                 docs = results['documents'][0]
+                metadatas = results.get('metadatas', [[]])[0]
 
             logger.info("Retrieved docs", extra={"doc_count": len(docs)})
 
-            context = "\n\n---\n\n".join(docs)
-            
-            # Using ChatPromptTemplate and LCEL (LangChain Expression Language)
-            template = """Use the following extracted document passages to answer the question. If the answer isn't contained, say you don't know.
+            # Build context with numbered chunks and keep short excerpts for display
+            chunk_excerpts = []
+            context_parts = []
+            for i, doc in enumerate(docs):
+                display_num = i + 1
+                excerpt = doc.strip().replace("\n", " ")[:180]
+                # metadata for this chunk if available
+                meta = metadatas[i] if i < len(metadatas) else {}
+                src = meta.get("source", "Unknown")
+                doc_num = meta.get("doc_num", "?")
+                chunk_excerpts.append({"num": display_num, "excerpt": excerpt, "source": src, "doc_num": doc_num})
+                context_parts.append(f"[Chunk {display_num}]\n{doc}")
+            context = "\n\n---\n\n".join(context_parts)
 
-Context:
+            # Using ChatPromptTemplate and LCEL (LangChain Expression Language)
+            template = """You are a helpful assistant. Use the following numbered document chunks to provide a thorough and detailed answer to the question.
+
+- If the answer is found in the chunks, provide a comprehensive response with relevant details and context.
+- Cite the specific chunk numbers when referring to sources (e.g., "(see Chunk 1)").
+- Do not repeat or quote the chunk text in your answer; only cite chunk numbers when referencing sources.
+- When combining information from multiple chunks, reference all chunk numbers used.
+- If the answer isn't contained in the chunks, clearly state that you don't know.
+- Be detailed and thorough; use the chunks to ground your response.
+
+Chunks:
 {context}
 
 Question: {question}
 
-Answer:"""
+Answer (cite chunks by number):"""
             
             prompt = ChatPromptTemplate.from_template(template)
             chain = prompt | st.session_state.llm
@@ -121,6 +146,15 @@ Answer:"""
                 
             st.markdown("**Answer:**")
             st.write(answer.content)
+
+            # Display numbered chunk list with short excerpts and their source info
+            st.markdown("**Chunks:**")
+            for ch in chunk_excerpts:
+                src = ch.get("source", "Unknown")
+                docn = ch.get("doc_num", "?")
+                st.caption(f"Chunk {ch['num']} — {src} (Document {docn}): {ch['excerpt']}")
+
+            logger.info("Answer displayed", extra={"chunks_shown": len(chunk_excerpts)})
 
 
 if __name__ == "__main__":
